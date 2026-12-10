@@ -41,7 +41,8 @@ on:
       checkmk_exchange:
         description: Upload to the Checkmk Exchange
         type: boolean
-        default: true
+        # This plugin stays off the Checkmk Exchange (owner decision 2026-12-10).
+        default: false
 
 concurrency:
   group: release
