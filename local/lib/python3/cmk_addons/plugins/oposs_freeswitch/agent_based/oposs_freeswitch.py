@@ -10,7 +10,7 @@ mod_sofia it sends "sofia_error" instead of "profiles" and "gateways".
 
 # Create release PR writes the released version here (version_files in
 # .github/repo-infra.json)
-__version__ = "0.0.0"
+__version__ = "0.1.0"
 
 import json
 import time
