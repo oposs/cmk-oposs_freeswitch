@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The package title is now "OPOSS FreeSWITCH Monitoring", in line with the other OPOSS packages on the Checkmk Exchange.
+
 ### Fixed
 
 ## 1.0.0 - 2026-12-10
