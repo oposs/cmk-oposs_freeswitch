@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<profiles>
+<profile>
+<name>external</name>
+<type>profile</type>
+<data>sip:mod_sofia@192.0.2.10:5080</data>
+<state>RUNNING (0)</state>
+</profile>
+<profile>
+<name>external</name>
+<type>profile</type>
+<data>sips:mod_sofia@192.0.2.10:5081</data>
+<state>RUNNING (0) (TLS)</state>
+</profile>
+<gateway>
+<name>gw-provider</name>
+<type>gateway</type>
+<data>sip:4100000000@sip.example.net</data>
+<state>REGED</state>
+</gateway>
+
+<profile>
+<name>internal</name>
+<type>profile</type>
+<data>sip:mod_sofia@192.0.2.10:5060</data>
+<state>RUNNING (0)</state>
+</profile>
+<profile>
+<name>internal</name>
+<type>profile</type>
+<data>sips:mod_sofia@192.0.2.10:5061</data>
+<state>RUNNING (0) (TLS)</state>
+</profile>
+<alias>
+<name>192.0.2.10</name>
+<type>alias</type>
+<data>internal</data>
+<state>ALIASED</state>
+</alias>
+</profiles>

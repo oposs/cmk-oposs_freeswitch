@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+# Checkmk agent plugin: FreeSWITCH status, calls, Sofia profiles and gateways.
+#
+# Talks to the FreeSWITCH event socket (ESL) itself and prints one JSON line.
+# Works for a FreeSWITCH installed on the host and for one in a container
+# whose event socket the host can reach (host network or published port).
+# For a container whose event socket the host cannot reach, set
+# docker_container: the plugin then runs fs_cli in the container with
+# "docker exec". Uses the Python standard library only, Python 3.6 or later.
+#
+# Configuration: $MK_CONFDIR/oposs_freeswitch.json (default /etc/check_mk),
+# all keys optional: host, port, password, timeout, docker_container,
+# docker_cmd, fs_cli. Without host, port or password the plugin reads them
+# from event_socket.conf.xml of FreeSWITCH, else it uses 127.0.0.1, 8021
+# and ClueCon.
+#
+# Part of https://github.com/oposs/cmk-oposs_freeswitch
+
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from typing import Any, Dict, List, Optional  # noqa: F401 (used in type comments)
+
+# Create release PR writes the released version here (version_files in
+# .github/repo-infra.json)
+__version__ = "0.0.0"
+
+SECTION_HEADER = "<<<oposs_freeswitch:sep(0)>>>"
+FORMAT_VERSION = 1
+
+DEFAULTS = {
+    "host": None,
+    "port": None,
+    "password": None,
+    "timeout": 5.0,
+    "docker_container": None,
+    "docker_cmd": "docker",
+    "fs_cli": "fs_cli",
+}  # type: Dict[str, Any]
+
+CONFIG_TYPES = {
+    "host": str,
+    "port": int,
+    "password": str,
+    "timeout": float,
+    "docker_container": str,
+    "docker_cmd": str,
+    "fs_cli": str,
+}  # type: Dict[str, Any]
+
+ESL_DEFAULT_HOST = "127.0.0.1"
+ESL_DEFAULT_PORT = 8021
+ESL_DEFAULT_PASSWORD = "ClueCon"
+
+EVENT_SOCKET_CONFS = (
+    "/etc/freeswitch/autoload_configs/event_socket.conf.xml",
+    "/usr/local/freeswitch/conf/autoload_configs/event_socket.conf.xml",
+    "/usr/local/etc/freeswitch/autoload_configs/event_socket.conf.xml",
+    "/opt/freeswitch/etc/freeswitch/autoload_configs/event_socket.conf.xml",
+)
+
+STATUS_COMMAND = 'json {"command":"status","data":""}'
+
+
+class CollectError(Exception):
+    pass
+
+
+# --- configuration ----------------------------------------------------------
+
+
+def config_path():
+    # type: () -> str
+    return os.path.join(os.environ.get("MK_CONFDIR", "/etc/check_mk"), "oposs_freeswitch.json")
+
+
+def tighten_permissions(path):
+    # type: (str) -> None
+    """Remove group and other access from the config file; it may hold the password."""
+    try:
+        st = os.stat(path)
+        if st.st_uid == os.getuid() and st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            os.chmod(path, stat.S_IMODE(st.st_mode) & ~(stat.S_IRWXG | stat.S_IRWXO))
+    except OSError:
+        pass
+
+
+def load_config(path):
+    # type: (str) -> Dict[str, Any]
+    config = dict(DEFAULTS)
+    if not os.path.exists(path):
+        return config
+    tighten_permissions(path)
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise CollectError("cannot read config %s: %s" % (path, exc))
+    if not isinstance(data, dict):
+        raise CollectError("cannot read config %s: not a JSON object" % path)
+    for key, kind in CONFIG_TYPES.items():
+        value = data.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            config[key] = kind(value)
+        except (TypeError, ValueError):
+            raise CollectError("cannot read config %s: bad value for %s" % (path, key))
+    return config
+
+
+def read_event_socket_conf(paths=None):
+    # type: (Any) -> Dict[str, Any]
+    """listen-ip, listen-port and password from the first event_socket.conf.xml found."""
+    for path in EVENT_SOCKET_CONFS if paths is None else paths:
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        found = {}  # type: Dict[str, Any]
+        for param in root.iter("param"):
+            name, value = param.get("name"), param.get("value")
+            if value is None:
+                continue
+            if name == "listen-ip":
+                found["host"] = connect_address(value)
+            elif name == "listen-port":
+                try:
+                    found["port"] = int(value)
+                except ValueError:
+                    pass
+            elif name == "password":
+                found["password"] = value
+        return found
+    return {}
+
+
+def connect_address(listen_ip):
+    # type: (str) -> str
+    """The address to connect to for a listen-ip: a wildcard means the loopback."""
+    if listen_ip in ("", "0.0.0.0"):
+        return "127.0.0.1"
+    if listen_ip in ("::", "[::]"):
+        return "::1"
+    return listen_ip.strip("[]")
+
+
+def resolve_esl_target(config, conf_file=None):
+    # type: (Dict[str, Any], Optional[Dict[str, Any]]) -> Dict[str, Any]
+    if conf_file is None:
+        conf_file = read_event_socket_conf()
+    return {
+        "host": config["host"] or conf_file.get("host") or ESL_DEFAULT_HOST,
+        "port": config["port"] or conf_file.get("port") or ESL_DEFAULT_PORT,
+        "password": config["password"] or conf_file.get("password") or ESL_DEFAULT_PASSWORD,
+    }
+
+
+# --- transports ---------------------------------------------------------------
+
+
+class EslClient:
+    """Minimal inbound event socket client: auth, then api commands."""
+
+    def __init__(self, host, port, password, timeout):
+        # type: (str, int, str, float) -> None
+        self.where = "%s:%d" % (host if ":" not in host else "[%s]" % host, port)
+        try:
+            self.sock = socket.create_connection((host, port), timeout)
+        except OSError as exc:
+            raise CollectError("event socket %s: %s" % (self.where, exc.strerror or exc))
+        self.sock.settimeout(timeout)
+        self.reader = self.sock.makefile("rb")
+        headers, _ = self._read()
+        if headers.get("Content-Type") != "auth/request":
+            raise CollectError("event socket %s: no auth request" % self.where)
+        self._send("auth %s" % password)
+        headers, _ = self._read()
+        if not headers.get("Reply-Text", "").startswith("+OK"):
+            raise CollectError("event socket %s: authentication failed (password wrong)" % self.where)
+
+    def _send(self, line):
+        # type: (str) -> None
+        self.sock.sendall(line.encode("utf-8") + b"\n\n")
+
+    def _read(self):
+        # type: () -> Any
+        headers = {}  # type: Dict[str, str]
+        try:
+            while True:
+                raw = self.reader.readline()
+                if not raw:
+                    if headers:
+                        break
+                    raise CollectError("event socket %s: connection closed" % self.where)
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if not line:
+                    if headers:
+                        break
+                    continue
+                key, _, value = line.partition(":")
+                headers[key.strip()] = value.strip()
+            body = b""
+            if "Content-Length" in headers:
+                length = int(headers["Content-Length"])
+                while len(body) < length:
+                    chunk = self.reader.read(length - len(body))
+                    if not chunk:
+                        break
+                    body += chunk
+        except socket.timeout:
+            raise CollectError("event socket %s: timeout" % self.where)
+        except OSError as exc:
+            raise CollectError("event socket %s: %s" % (self.where, exc))
+        return headers, body.decode("utf-8", "replace")
+
+    def api(self, command):
+        # type: (str) -> str
+        self._send("api %s" % command)
+        while True:
+            headers, body = self._read()
+            if headers.get("Content-Type") == "api/response":
+                return body
+            if headers.get("Content-Type") == "text/disconnect-notice":
+                raise CollectError("event socket %s: disconnected" % self.where)
+
+    def close(self):
+        # type: () -> None
+        try:
+            self._send("exit")
+        except (OSError, CollectError):
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class DockerFsCli:
+    """Runs fs_cli -x in a container; fs_cli there knows its own password."""
+
+    def __init__(self, docker_cmd, container, fs_cli, timeout):
+        # type: (str, str, str, float) -> None
+        self.base = [docker_cmd, "exec", container, fs_cli, "-x"]
+        self.where = "container %s" % container
+        self.timeout = timeout
+
+    def api(self, command):
+        # type: (str) -> str
+        try:
+            proc = subprocess.run(
+                self.base + [command],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=self.timeout,
+                check=False,
+            )
+        except FileNotFoundError:
+            raise CollectError("%s: command %s not found" % (self.where, self.base[0]))
+        except subprocess.TimeoutExpired:
+            raise CollectError("%s: fs_cli timeout" % self.where)
+        out = proc.stdout.decode("utf-8", "replace")
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace").strip() or out.strip()
+            raise CollectError("%s: %s" % (self.where, err.splitlines()[0] if err else "fs_cli failed"))
+        return out
+
+    def close(self):
+        # type: () -> None
+        pass
+
+
+# --- parsers ------------------------------------------------------------------
+
+
+def parse_status(text):
+    # type: (str) -> Dict[str, Any]
+    """The response of json {"command":"status"} (mod_commands json_status_function)."""
+    text = text.strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise CollectError("status: unexpected answer: %s" % first_line(text))
+    if not isinstance(data, dict) or data.get("status") != "success":
+        message = data.get("message") if isinstance(data, dict) else None
+        raise CollectError("status: %s" % (message or first_line(text)))
+    response = data.get("response")
+    if not isinstance(response, dict):
+        raise CollectError("status: no response")
+    return response
+
+
+def parse_count(text):
+    # type: (str) -> Optional[int]
+    """'show calls count' prints '\\n<n> total.\\n'."""
+    match = re.search(r"^\s*(\d+) total\.", text, re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
+def _int(text):
+    # type: (Optional[str]) -> Optional[int]
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def _float(text):
+    # type: (Optional[str]) -> Optional[float]
+    try:
+        return float(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def xml_root(text):
+    # type: (str) -> Optional[ET.Element]
+    text = text.strip()
+    if not text.startswith("<"):
+        return None
+    # ElementTree refuses a str with an encoding declaration; drop it.
+    text = re.sub(r"^<\?xml[^>]*\?>", "", text).strip()
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError:
+        return None
+
+
+def parse_profiles(text):
+    # type: (str) -> Dict[str, Dict[str, Any]]
+    """'sofia xmlstatus': running profiles. One <profile> per transport, same name."""
+    root = xml_root(text)
+    if root is None:
+        raise CollectError("sofia xmlstatus: unexpected answer: %s" % first_line(text))
+    profiles = {}  # type: Dict[str, Dict[str, Any]]
+    for elem in root.findall("profile"):
+        name = (elem.findtext("name") or "").strip()
+        if not name:
+            continue
+        state_text = (elem.findtext("state") or "").strip()
+        match = re.match(r"(\S+)(?:\s+\((\d+)\))?(?:\s+\((\w+)\))?", state_text)
+        state = match.group(1) if match else state_text
+        transport = match.group(3).lower() if match and match.group(3) else "udp/tcp"
+        profile = profiles.setdefault(name, {"state": state, "transports": []})
+        if state != "RUNNING":
+            profile["state"] = state
+        if match and match.group(2) is not None:
+            profile["in_use"] = int(match.group(2))
+        profile["transports"].append(transport)
+    return profiles
+
+
+PROFILE_COUNTERS = {
+    "calls-in": "calls_in",
+    "calls-out": "calls_out",
+    "failed-calls-in": "failed_calls_in",
+    "failed-calls-out": "failed_calls_out",
+    "registrations": "registrations",
+}
+
+
+def parse_profile_info(text):
+    # type: (str) -> Dict[str, Any]
+    """'sofia xmlstatus profile <name>': counters of one profile."""
+    root = xml_root(text)
+    info = root.find("profile-info") if root is not None else None
+    if info is None:
+        return {}
+    result = {}  # type: Dict[str, Any]
+    for tag, key in PROFILE_COUNTERS.items():
+        value = _int(info.findtext(tag))
+        if value is not None:
+            result[key] = value
+    return result
+
+
+def parse_gateways(text):
+    # type: (str) -> Dict[str, Dict[str, Any]]
+    """'sofia xmlstatus gateway': every gateway of every running profile."""
+    root = xml_root(text)
+    if root is None:
+        raise CollectError("sofia xmlstatus gateway: unexpected answer: %s" % first_line(text))
+    gateways = {}  # type: Dict[str, Dict[str, Any]]
+    for elem in root.findall("gateway"):
+        name = (elem.findtext("name") or "").strip()
+        if not name:
+            continue
+        gw = {
+            "profile": (elem.findtext("profile") or "").strip(),
+            "state": (elem.findtext("state") or "").strip(),
+            "status": (elem.findtext("status") or "").strip(),
+        }  # type: Dict[str, Any]
+        ping_freq = _int(elem.findtext("pingfreq"))
+        if ping_freq is not None:
+            gw["ping_freq"] = ping_freq
+        ping_ms = _float(elem.findtext("pingtime"))
+        if ping_ms is not None:
+            gw["ping_time"] = ping_ms / 1000.0
+        uptime_us = _int(elem.findtext("uptime-usec"))
+        if uptime_us is not None:
+            gw["uptime"] = uptime_us / 1000000.0
+        for tag in ("calls-in", "calls-out", "failed-calls-in", "failed-calls-out"):
+            value = _int(elem.findtext(tag))
+            if value is not None:
+                gw[tag.replace("-", "_")] = value
+        retry = elem.findtext("retry")
+        if retry:
+            gw["retry"] = retry.strip()
+        gateways[name] = gw
+    return gateways
+
+
+def first_line(text):
+    # type: (str) -> str
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()[:200]
+    return "empty answer"
+
+
+# --- collection ---------------------------------------------------------------
+
+
+def collect(client):
+    # type: (Any) -> Dict[str, Any]
+    data = {"source": client.where}  # type: Dict[str, Any]
+    data["status"] = parse_status(client.api(STATUS_COMMAND))
+    for key, command in (
+        ("calls", "show calls count"),
+        ("channels", "show channels count"),
+        ("registrations", "show registrations count"),
+    ):
+        count = parse_count(client.api(command))
+        if count is not None:
+            data[key] = count
+    try:
+        profiles = parse_profiles(client.api("sofia xmlstatus"))
+    except CollectError as exc:
+        # mod_sofia not loaded: core data is still worth reporting
+        data["sofia_error"] = str(exc)
+        return data
+    for name, profile in profiles.items():
+        profile.update(parse_profile_info(client.api("sofia xmlstatus profile %s" % name)))
+    data["profiles"] = profiles
+    data["gateways"] = parse_gateways(client.api("sofia xmlstatus gateway"))
+    return data
+
+
+def make_client(config):
+    # type: (Dict[str, Any]) -> Any
+    if config["docker_container"]:
+        return DockerFsCli(config["docker_cmd"], config["docker_container"], config["fs_cli"], config["timeout"])
+    target = resolve_esl_target(config)
+    return EslClient(target["host"], target["port"], target["password"], config["timeout"])
+
+
+def run(config_file=None):
+    # type: (Optional[str]) -> Dict[str, Any]
+    output = {"format": FORMAT_VERSION, "agent_version": __version__}  # type: Dict[str, Any]
+    client = None
+    try:
+        config = load_config(config_file or config_path())
+        client = make_client(config)
+        output.update(collect(client))
+    except CollectError as exc:
+        output["error"] = str(exc)
+    finally:
+        if client is not None:
+            client.close()
+    return output
+
+
+def main(argv=None):
+    # type: (Optional[List[str]]) -> int
+    output = run()
+    sys.stdout.write(SECTION_HEADER + "\n")
+    sys.stdout.write(json.dumps(output, sort_keys=True, separators=(",", ":")) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

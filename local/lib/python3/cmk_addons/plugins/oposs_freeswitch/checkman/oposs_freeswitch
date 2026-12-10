@@ -1,0 +1,45 @@
+title: FreeSWITCH: Status, Calls, Sofia Profiles and Gateways
+agents: linux
+catalog: app/freeswitch
+license: GPL
+distribution: check_mk
+description:
+ This check monitors FreeSWITCH through its event socket. The agent plugin
+ {oposs_freeswitch} logs in to the event socket and runs the API commands
+ {status} (JSON), {show calls count}, {show channels count},
+ {show registrations count}, {sofia xmlstatus}, {sofia xmlstatus profile}
+ and {sofia xmlstatus gateway}. It needs Python 3.6 or later and no extra
+ packages.
+
+ Without configuration the plugin reads address, port and password from
+ {event_socket.conf.xml} of FreeSWITCH and falls back to {127.0.0.1:8021}
+ and {ClueCon}. This covers FreeSWITCH on the host and in a container with
+ host networking or a published port 8021. For a container whose event
+ socket the host cannot reach, {docker_container} in
+ {/etc/check_mk/oposs_freeswitch.json} makes the plugin run {fs_cli} with
+ {docker exec}. The agent bakery rule "FreeSWITCH (Linux)" writes that file.
+
+ The summary shows the system status, the active sessions of max-sessions,
+ the calls, the SIP registrations, the running Sofia profiles and the
+ gateways that are OK. The details list the version, the uptime, session
+ peaks, sessions per second, idle CPU, channels, the counters of each
+ profile and each gateway, and inbound, outbound and failed calls per second
+ over all profiles.
+
+ The service is CRIT when the agent plugin reports an error or FreeSWITCH
+ is not ready, WARN while the uptime is below 10 minutes, WARN at 80 % and
+ CRIT at 90 % of max-sessions or sessions-per-second, WARN below 10 % and
+ CRIT below 5 % idle CPU, and CRIT when the idle CPU falls below
+ min-idle-cpu. The ping time of a gateway is WARN at 200 ms and CRIT at
+ 500 ms. A gateway in state FAILED, FAIL_WAIT,
+ EXPIRED, TIMEOUT or DOWN, or one that does not answer pings, is CRIT; a
+ gateway that is registering (UNREGED, TRYING, REGISTER, UNREGISTER) is
+ WARN; REGED and NOREG are OK. A profile or gateway seen at discovery that
+ is gone is CRIT. The rule "FreeSWITCH" changes all of these and sets
+ levels on calls, channels, registrations, failed calls per second and the
+ gateway ping time.
+
+discovery:
+ One service "FreeSWITCH" is created when the agent sends the
+ {oposs_freeswitch} section, also when the section holds an error. The
+ service remembers the Sofia profiles and gateways present at discovery.

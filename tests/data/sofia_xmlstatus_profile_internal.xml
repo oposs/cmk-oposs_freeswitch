@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<profile>
+  <profile-info>
+    <name>internal</name>
+    <domain-name>192.0.2.10</domain-name>
+    <auto-nat>true</auto-nat>
+    <db-name>sofia_reg_internal</db-name>
+    <dialplan>XML</dialplan>
+    <context>public</context>
+    <challenge-realm>auto_from</challenge-realm>
+    <hold-music>local_stream://moh</hold-music>
+    <inbound-codecs>G722@20i,PCMA@20i,PCMU@20i</inbound-codecs>
+    <outbound-codecs>G722@20i,PCMA@20i,PCMU@20i</outbound-codecs>
+    <tel-event>101</tel-event>
+    <dtmf-mode>rfc2833</dtmf-mode>
+    <calls-in>7</calls-in>
+    <calls-out>0</calls-out>
+    <failed-calls-in>7</failed-calls-in>
+    <failed-calls-out>0</failed-calls-out>
+    <registrations>8</registrations>
+  </profile-info>
+</profile>
