@@ -16,5 +16,6 @@
   ],
   "release_assets": [
     "oposs_freeswitch-*.mkp"
-  ]
+  ],
+  "checkmk_exchange_icon": "Networking"
 }
