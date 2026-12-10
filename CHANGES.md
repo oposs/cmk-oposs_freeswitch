@@ -9,14 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New
 
+### Changed
+
+### Fixed
+
+## 1.0.0 - 2026-12-10
+
+### New
+
 - The plugin is published on the Checkmk Exchange.
 
 ### Changed
 
 - First stable release. The plugin is unchanged from 0.1.0 and runs on a production FreeSWITCH 1.11.5.
 - The package title is now "OPOSS FreeSWITCH Monitoring", in line with the other OPOSS packages on the Checkmk Exchange.
-
-### Fixed
 
 ## 0.1.0 - 2026-12-10
 
