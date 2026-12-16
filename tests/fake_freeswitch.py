@@ -29,6 +29,10 @@ class FakeEsl:
         self.password = password
         self.answers = recorded_answers() if answers is None else answers
         self.commands = []
+        # Set when a connection has been served to its end. The agent sends
+        # "exit" and closes without reading the reply, so a test that checks
+        # the last command must wait for this first.
+        self.served = threading.Event()
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server.bind(("127.0.0.1", 0))
@@ -45,6 +49,7 @@ class FakeEsl:
                 return
             with conn:
                 self._handle(conn)
+            self.served.set()
 
     @staticmethod
     def _send(conn, headers, body=""):
