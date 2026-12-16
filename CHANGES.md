@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A site update (`omd update`) aborted at "07/13 Autochecks..." with `Migration failed: params={'discovered_profiles': [...], 'discovered_gateways': [...]} for plug-in 'oposs_freeswitch'` on every site with a discovered FreeSWITCH service. Install this version before updating the site.
+
 ## 1.0.0 - 2026-12-10
 
 ### New

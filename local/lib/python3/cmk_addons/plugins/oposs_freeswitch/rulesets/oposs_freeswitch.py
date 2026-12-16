@@ -62,6 +62,10 @@ def _parameter_form() -> Dictionary:
             "or a profile that no longer runs. FreeSWITCH counts every unanswered call "
             "as failed, so failed calls have no default levels."
         ),
+        # Discovery stores the profiles and gateways it saw in the autochecks.
+        # They are not configurable, but cmk-update-config passes autocheck
+        # parameters through this form and aborts on keys it does not know.
+        ignored_elements=("discovered_profiles", "discovered_gateways"),
         elements={
             "uptime_lower": DictElement(
                 group=_SERVER,

@@ -110,6 +110,18 @@ def test_discovery_remembers_profiles_and_gateways(payload):
     ]
 
 
+def test_discovered_parameters_survive_the_ruleset(payload):
+    # cmk-update-config passes autocheck parameters through the ruleset and
+    # aborts on any key the form does not know (KeyError in the DictGroup
+    # transform). Keys the check stores at discovery must be ignored_elements.
+    from cmk_addons.plugins.oposs_freeswitch.rulesets import oposs_freeswitch as rulesets
+
+    form = rulesets.rule_spec_oposs_freeswitch.parameter_form()
+    (service,) = plugin.discover_oposs_freeswitch(section_of(payload))
+    for key in service.parameters:
+        assert key in form.ignored_elements, key
+
+
 def test_discovery_on_error():
     section = plugin.Section(error="boom")
     assert list(plugin.discover_oposs_freeswitch(section)) == [
