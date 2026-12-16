@@ -55,6 +55,7 @@ def test_run_collects_everything(esl, tmp_path, monkeypatch):
     assert provider["ping_time"] == pytest.approx(0.00421)
     assert provider["uptime"] == pytest.approx(176.508579)
     assert out["gateways"]["gw-backup"]["retry"] == "27s"
+    assert esl.served.wait(5)
     assert esl.commands[0] == "auth ClueCon"
     assert esl.commands[-1] == "exit"
 
