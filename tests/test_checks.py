@@ -7,6 +7,7 @@ import pytest
 from agent_plugin import load_agent
 from cmk.agent_based.v2 import IgnoreResultsError, Metric, Result, Service, State
 from cmk_addons.plugins.oposs_freeswitch.agent_based import oposs_freeswitch as plugin
+from cmk_addons.plugins.oposs_freeswitch.rulesets import oposs_freeswitch as rulesets
 from fake_freeswitch import FakeEsl
 
 NOW = 1796900000.0
@@ -108,6 +109,16 @@ def test_discovery_remembers_profiles_and_gateways(payload):
             "discovered_gateways": ["gw-backup", "gw-provider"],
         })
     ]
+
+
+def test_discovered_parameters_survive_the_ruleset(payload):
+    # cmk-update-config passes autocheck parameters through the ruleset and
+    # aborts on any key the form does not know (KeyError in the DictGroup
+    # transform). Keys the check stores at discovery must be ignored_elements.
+    form = rulesets.rule_spec_oposs_freeswitch.parameter_form()
+    (service,) = plugin.discover_oposs_freeswitch(section_of(payload))
+    for key in service.parameters:
+        assert key in form.ignored_elements, key
 
 
 def test_discovery_on_error():
